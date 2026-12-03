@@ -77,4 +77,6 @@ The pieces a step sequencer needs are kept separate. `note-mapping.ts` says wher
 
 ## Licences
 
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The fish models, textures and motion code are CC0 1.0. three.js is MIT.
+This package's own code is licensed under the [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). If you run a modified version on a server that people use over a network, you must offer them its source.
+
+The vendored fish kit (`vendor/fish-kit/`) and the fish in `assets/fish/` stay CC0 1.0, and three.js is MIT; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

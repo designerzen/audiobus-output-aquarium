@@ -2,6 +2,7 @@
 	"name": "audiobus-output-aquarium",
 	"version": "0.1.0",
 	"description": "A three.js aquarium that turns notes into swimming fish, as an audiobus output",
+	"license": "AGPL-3.0-only",
 	"type": "module",
 	"main": "index.ts",
 	"types": "index.ts",
@@ -21,6 +22,7 @@
 		"src",
 		"vendor",
 		"assets",
+		"LICENSE",
 		"THIRD_PARTY_NOTICES.md"
 	],
 	"engines": {
