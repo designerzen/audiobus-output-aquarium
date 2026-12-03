@@ -1,0 +1,52 @@
+{
+	"name": "audiobus-output-aquarium",
+	"version": "0.1.0",
+	"description": "A three.js aquarium that turns notes into swimming fish, as an audiobus output",
+	"type": "module",
+	"main": "index.ts",
+	"types": "index.ts",
+	"exports": {
+		".": "./index.ts",
+		"./element": "./src/aquarium-element.ts",
+		"./output": "./src/output-aquarium.ts",
+		"./scene": "./src/aquarium-scene.ts",
+		"./mapping": "./src/note-mapping.ts"
+	},
+	"sideEffects": [
+		"./src/aquarium-element.ts",
+		"./src/output-aquarium.ts"
+	],
+	"files": [
+		"index.ts",
+		"src",
+		"vendor",
+		"assets",
+		"THIRD_PARTY_NOTICES.md"
+	],
+	"engines": {
+		"node": ">=22.12"
+	},
+	"packageManager": "pnpm@10.28.2",
+	"scripts": {
+		"dev": "vite --host 127.0.0.1",
+		"build": "vite build",
+		"preview": "vite preview --host 127.0.0.1",
+		"type-check": "tsc --noEmit",
+		"test": "vitest run",
+		"fetch-fish": "node scripts/fetch-fish.mjs"
+	},
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/designerzen/audiobus-output-aquarium.git"
+	},
+	"peerDependencies": {
+		"three": ">=0.187.0"
+	},
+	"devDependencies": {
+		"@types/three": "0.187.0",
+		"three": "0.187.0",
+		"typescript": "~5.9.3",
+		"vite": "^8.4.1",
+		"vitest": "^5.1.2"
+	}
+}

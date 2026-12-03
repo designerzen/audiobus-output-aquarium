@@ -1,0 +1,14 @@
+[
+	{ "pitchClass": 0, "id": "discus_red", "name": "Red Melon Discus", "colour": "#e2483d" },
+	{ "pitchClass": 1, "id": "akanehanagoi", "name": "Peach fairy basslet", "colour": "#f0727f" },
+	{ "pitchClass": 2, "id": "kakurekumanomi", "name": "Ocellaris clownfish", "colour": "#f2812c" },
+	{ "pitchClass": 3, "id": "hatatate", "name": "Fire goby", "colour": "#f5a23a" },
+	{ "pitchClass": 4, "id": "kiirohagi", "name": "Yellow tang", "colour": "#f5d33c" },
+	{ "pitchClass": 5, "id": "electricyellow", "name": "Electric yellow cichlid", "colour": "#d8e04a" },
+	{ "pitchClass": 6, "id": "guppy", "name": "Fancy guppy", "colour": "#7fcf5a" },
+	{ "pitchClass": 7, "id": "neontetra", "name": "Neon tetra", "colour": "#3cc8b4" },
+	{ "pitchClass": 8, "id": "nanyouhagi", "name": "Palette surgeonfish", "colour": "#3a8ee8" },
+	{ "pitchClass": 9, "id": "discus_blue", "name": "Blue Diamond Discus", "colour": "#4f6fe0" },
+	{ "pitchClass": 10, "id": "royalgramma", "name": "Royal gramma", "colour": "#8a5ad8" },
+	{ "pitchClass": 11, "id": "mandarin", "name": "Mandarinfish", "colour": "#c95ac0" }
+]
