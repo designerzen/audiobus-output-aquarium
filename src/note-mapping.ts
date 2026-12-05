@@ -4,7 +4,7 @@
  *
  * - Pitch class chooses the species (12 fish around a colour wheel).
  * - Pitch sets the swimming depth: low notes near the sand, high notes near the surface.
- * - Velocity sets the size, how fast the fish darts in, and how wide it opens its mouth.
+ * - Velocity sets the size, how close to the front glass it swims, how fast it darts, and how wide it sings.
  */
 import speciesList from "./species.json" with { type: "json" }
 
@@ -49,6 +49,8 @@ export interface FishPlacement {
 	height: number
 	/** 0 to 1 */
 	intensity: number
+	/** 0 at the back of the foreground lane, 1 closest to the viewer */
+	depth: number
 	lengthCm: number
 }
 
@@ -77,6 +79,11 @@ export function intensityForVelocity(velocity: number): number {
 	return Number.isFinite(velocity) ? clamp01(velocity / 127) : 1
 }
 
+/** Louder notes swim closer to the front glass (0 = mid-foreground, 1 = front glass). */
+export function depthForVelocity(velocity: number): number {
+	return intensityForVelocity(velocity)
+}
+
 export function placeNote(
 	note: number,
 	velocity: number,
@@ -92,6 +99,7 @@ export function placeNote(
 		species: speciesForNote(note, species),
 		height: heightForNote(note, options),
 		intensity,
+		depth: depthForVelocity(velocity),
 		lengthCm: options.minLengthCm + (options.maxLengthCm - options.minLengthCm) * intensity
 	}
 }

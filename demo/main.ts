@@ -5,6 +5,7 @@ const aquarium = document.querySelector("audiobus-aquarium")!
 const keys = document.querySelector<HTMLDivElement>("#keys")!
 const octaveOutput = document.querySelector<HTMLOutputElement>("#octave")!
 const playButton = document.querySelector<HTMLButtonElement>("#play")!
+const playFastButton = document.querySelector<HTMLButtonElement>("#play-fast")!
 
 const KEYBOARD = ["a", "w", "s", "e", "d", "f", "t", "g", "y", "h", "u", "j", "k", "o", "l"]
 const BLACK = new Set([1, 3, 6, 8, 10])
@@ -122,11 +123,30 @@ CHORDS.forEach((chord, bar) => {
 		TUNE.push([bar * 4 + step, MELODY[bar * 4 + step], 0.9, 80 + ((step * 13) % 40)])
 	}
 })
+// A fast 16th-note arpeggio to test staccato / rapid note reactivity
+const FAST_TUNE: Array<[step: number, note: number, steps: number, velocity: number]> = []
+const FAST_CHORDS = [
+	[48, 55, 60, 64, 67, 72, 76, 72],
+	[45, 52, 57, 60, 64, 69, 72, 69],
+	[41, 48, 53, 57, 60, 65, 69, 65],
+	[43, 50, 55, 59, 62, 67, 71, 67]
+]
+FAST_CHORDS.forEach((arp, bar) => {
+	arp.forEach((note, i) => {
+		const vel = i === 0 ? 118 : 72 + ((i * 19) % 48)
+		FAST_TUNE.push([bar * 8 + i, note, 0.55, vel])
+	})
+})
+
 const timers: number[] = []
+let activeMode: "tune" | "fast" | null = null
 function stopTune() {
 	timers.splice(0).forEach(clearTimeout)
+	activeMode = null
 	playButton.setAttribute("aria-pressed", "false")
 	playButton.textContent = "Play a tune"
+	playFastButton.setAttribute("aria-pressed", "false")
+	playFastButton.textContent = "Play fast"
 }
 function playTune() {
 	const beat = 60000 / 84
@@ -136,15 +156,37 @@ function playTune() {
 	}
 	timers.push(window.setTimeout(playTune, 16 * beat))
 }
+function playFastTune() {
+	const step = 60000 / 150 / 2 // 150 BPM eighth/sixteenth feel (~200ms per note, ~110ms gate)
+	for (const [at, note, length, velocity] of FAST_TUNE) {
+		timers.push(window.setTimeout(() => aquarium.noteOn(note, velocity), at * step))
+		timers.push(window.setTimeout(() => aquarium.noteOff(note), (at + length) * step))
+	}
+	timers.push(window.setTimeout(playFastTune, 32 * step))
+}
 playButton.addEventListener("click", () => {
-	if (timers.length) {
+	if (activeMode === "tune") {
 		stopTune()
 		aquarium.allNotesOff()
 		return
 	}
+	stopTune()
+	activeMode = "tune"
 	playButton.setAttribute("aria-pressed", "true")
 	playButton.textContent = "Stop the tune"
 	playTune()
+})
+playFastButton.addEventListener("click", () => {
+	if (activeMode === "fast") {
+		stopTune()
+		aquarium.allNotesOff()
+		return
+	}
+	stopTune()
+	activeMode = "fast"
+	playFastButton.setAttribute("aria-pressed", "true")
+	playFastButton.textContent = "Stop fast"
+	playFastTune()
 })
 
 // Web MIDI input

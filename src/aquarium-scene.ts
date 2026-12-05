@@ -1,9 +1,10 @@
 /**
  * The aquarium itself: a three.js tank where each sounding note is a fish.
  *
- * A note-on brings a fish darting in from the side to a depth set by its pitch.
- * While the note is held the fish hovers and sings, opening its mouth and gills
- * in proportion to the velocity and breathing out bubbles. On note-off it swims away.
+ * Foreground fish swim left to right in clear water; once they pass the right edge they
+ * curve into the fogged background and glide right to left back to the start, forming a
+ * continuous visual loop. Pitch sets height (with nose pitch tilting up/down), velocity
+ * drives size, front-to-back proximity, forward surge, mouth opening, and bubble bursts.
  *
  * Independent of audiobus: call noteOn / noteOff from anything (MIDI, a sequencer, tests).
  */
@@ -29,9 +30,9 @@ export interface AquariumOptions {
 	mapping?: Partial<MappingOptions>
 	/** One species per pitch class; defaults to SPECIES */
 	species?: readonly Species[]
-	/** Most fish in the tank at once; the oldest leave first */
+	/** Most fish in the tank at once; deep background fish are recycled first */
 	maxFish?: number
-	/** Fish that wander about when nothing is playing */
+	/** Fish that loop gently when nothing is playing */
 	ambientFish?: number
 	/** Upper limit for the device pixel ratio */
 	maxPixelRatio?: number
@@ -39,27 +40,50 @@ export interface AquariumOptions {
 
 /** Tank size in metres: fish models are real-world size */
 const TANK = { width: 1, height: 0.56, depth: 0.4 }
+/** Foreground (left -> right) and fogged background (right -> left) depth bands */
+const FRONT_Z_MIN = 0.02
+const FRONT_Z_MAX = 0.24
+const AMBIENT_FRONT_Z_MIN = -0.02
+const AMBIENT_FRONT_Z_MAX = 0.1
+const BACK_Z_MIN = -0.78
+const BACK_Z_MAX = -0.34
+/** Horizontal bounds of the active foreground singing stage */
+const STAGE_MIN_X = -0.38 * TANK.width
+const STAGE_MAX_X = 0.34 * TANK.width
 /** Every fish is built at this length and scaled to the note's length */
 const BUILD_LENGTH_CM = 10
-const MAX_BUBBLES = 400
-const HOLD_TURN_TO_VIEWER = 0.55
+const MAX_BUBBLES = 500
+const HOLD_TURN_TO_VIEWER = 0.42
+/** Minimum visible singing time so fast/staccato notes always register and sing */
+const MIN_SING_SECONDS = 0.22
 /** Longest simulation step in seconds, and most steps per drawn frame */
 const MAX_STEP = 1 / 30
 const MAX_STEPS = 4
 
-type Phase = "arriving" | "holding" | "leaving" | "wandering"
+type Phase = "singing" | "gliding" | "background"
 
 interface Swimmer {
 	actor: FishActor
 	speciesId: string
-	/** Note key, or null for an ambient fish */
+	/** Active note key while on the foreground stage, or null in the background loop */
 	key: string | null
+	/** Last note key so rapid re-triggers on the same note re-excite this fish */
+	lastKey: string | null
+	/** True while the note is held down */
+	held: boolean
 	phase: Phase
 	target: THREE.Vector3
+	/** Pitch height (Y) before attack lift and bob */
+	noteY: number
+	/** Base scale from velocity or ambient size */
+	baseScale: number
 	yaw: number
-	/** +1 when it came in from the left, -1 from the right */
-	side: number
+	pitch: number
 	intensity: number
+	/** 1 on noteOn attack, decays smoothly toward 0 */
+	attack: number
+	/** Earliest time this fish may leave "singing" after noteOff */
+	minSingUntil: number
 	mouth: number
 	bubbleDebt: number
 	born: number
@@ -106,8 +130,10 @@ export class AquariumScene extends EventTarget {
 	#ready = false
 	#time = 0
 	#frames = 0
-	/** Distance from the centre to just past the visible side of the tank */
-	#edgeX = TANK.width / 2 + 0.3
+	/** Distance from the centre to just past the visible side of the foreground plane */
+	#frontEdgeX = TANK.width / 2 + 0.2
+	/** Distance from the centre to just past the visible side of the background fog plane */
+	#edgeX = TANK.width / 2 + 0.45
 
 	/** Notes currently held, whether or not their fish has been drawn yet */
 	#held = new Map<string, FishPlacement>()
@@ -127,7 +153,7 @@ export class AquariumScene extends EventTarget {
 		this.mapping = { ...DEFAULT_MAPPING, ...options.mapping }
 		this.#options = {
 			fishUrl: options.fishUrl ?? defaultFishUrl,
-			maxFish: options.maxFish ?? 48,
+			maxFish: options.maxFish ?? 64,
 			ambientFish: options.ambientFish ?? 3,
 			maxPixelRatio: options.maxPixelRatio ?? 2
 		}
@@ -142,7 +168,7 @@ export class AquariumScene extends EventTarget {
 		return this.#renderer !== null
 	}
 
-	/** Fish swimming or singing for a note */
+	/** Fish currently swimming or singing for a note in the foreground */
 	get noteFishCount(): number {
 		return this.#swimmers.filter((s) => s.key !== null).length
 	}
@@ -162,10 +188,12 @@ export class AquariumScene extends EventTarget {
 			key: s.key,
 			species: s.speciesId,
 			phase: s.phase,
+			held: s.held,
 			position: s.actor.object.position.toArray(),
 			target: s.target.toArray(),
 			speed: s.actor.currentSpeed,
-			yaw: s.yaw
+			yaw: s.yaw,
+			pitch: s.pitch
 		}))
 	}
 
@@ -212,10 +240,10 @@ export class AquariumScene extends EventTarget {
 		}
 		this.#ready = true
 		for (let i = 0; i < this.#options.ambientFish; i++) {
-			this.#spawnAmbient()
+			this.#spawnAmbient(i % 2 === 0 ? "gliding" : "background")
 		}
 		for (const placement of this.#held.values()) {
-			this.#spawn(placement)
+			this.#triggerNote(placement)
 		}
 		this.dispatchEvent(new Event(EVENT_READY))
 	}
@@ -252,28 +280,26 @@ export class AquariumScene extends EventTarget {
 			return
 		}
 		const placement = placeNote(note, velocity, channel, this.mapping, this.species)
-		const existing = this.#held.get(placement.key)
-		if (existing) {
-			this.#release(placement.key)
-		}
 		this.#held.set(placement.key, placement)
 		if (this.#ready) {
-			this.#spawn(placement)
+			this.#triggerNote(placement)
 		}
 	}
 
 	noteOff(note: number, channel = 1): void {
 		const key = noteKey(note, channel)
 		this.#held.delete(key)
-		this.#release(key)
+		for (const swimmer of this.#swimmers) {
+			if (swimmer.key === key) {
+				swimmer.held = false
+			}
+		}
 	}
 
 	allNotesOff(): void {
 		this.#held.clear()
 		for (const swimmer of this.#swimmers) {
-			if (swimmer.key !== null) {
-				this.#leave(swimmer)
-			}
+			swimmer.held = false
 		}
 	}
 
@@ -297,7 +323,8 @@ export class AquariumScene extends EventTarget {
 	#buildTank(): void {
 		const scene = this.#scene
 		scene.background = gradientTexture(["#4d97b8", "#1f5f82", "#0b2a40"])
-		scene.fog = new THREE.Fog(0x154a68, 2.2, 5)
+		// Near/far are recalibrated to the camera distance in #resize()
+		scene.fog = new THREE.Fog(0x154a68, 1.2, 2.3)
 
 		scene.add(new THREE.HemisphereLight(0xd6ebff, 0x56606a, 1.1))
 		const sun = new THREE.DirectionalLight(0xfff1dc, 1.9)
@@ -307,9 +334,9 @@ export class AquariumScene extends EventTarget {
 		rim.position.set(-1.2, 0.4, -1)
 		scene.add(rim)
 
-		// The sand ends just behind the tank and fades into the water
+		// The sand extends into the background and fades smoothly into the underwater fog
 		const sand = new THREE.Mesh(
-			new THREE.PlaneGeometry(6, TANK.depth + 1.2, 1, 1),
+			new THREE.PlaneGeometry(8, 2.4, 1, 1),
 			new THREE.MeshStandardMaterial({
 				map: sandTexture(),
 				alphaMap: gradientTexture(["#000", "#fff", "#fff"]),
@@ -320,7 +347,7 @@ export class AquariumScene extends EventTarget {
 			})
 		)
 		sand.rotation.x = -Math.PI / 2
-		sand.position.set(0, -TANK.height / 2 - 0.03, 0.2)
+		sand.position.set(0, -TANK.height / 2 - 0.03, -0.15)
 		scene.add(sand)
 
 		this.#bubbles = createBubbles()
@@ -340,20 +367,30 @@ export class AquariumScene extends EventTarget {
 		const camera = this.#camera
 		camera.aspect = width / height
 		const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
-		// Fit the whole tank, then place the entrances just outside the view
-		const fitHeight = (TANK.height / 2) * 1.12 / tan
-		const fitWidth = (TANK.width / 2) * 1.04 / (tan * camera.aspect)
+		// Fit the whole tank, then place the loop turns just outside the visible sides
+		const fitHeight = ((TANK.height / 2) * 1.12) / tan
+		const fitWidth = ((TANK.width / 2) * 1.04) / (tan * camera.aspect)
 		const distance = Math.max(fitHeight, fitWidth) + TANK.depth / 2
 		camera.position.set(0, 0.02, distance)
 		camera.lookAt(0, 0, 0)
 		camera.updateProjectionMatrix()
-		this.#edgeX = (distance + TANK.depth / 2) * tan * camera.aspect + 0.15
+
+		this.#frontEdgeX = (distance - FRONT_Z_MIN) * tan * camera.aspect + 0.1
+		this.#edgeX = (distance + Math.abs(BACK_Z_MIN)) * tan * camera.aspect + 0.14
+
+		// Keep foreground fish crystal clear (0% fog) while background return fish glide through mist
+		if (this.#scene.fog instanceof THREE.Fog) {
+			this.#scene.fog.near = distance + 0.06
+			this.#scene.fog.far = distance + 1.15
+		}
 	}
 
 	// ---------------------------------------------------------------- fish
 
 	#acquire(speciesId: string): FishActor {
 		const actor = this.#pool.get(speciesId)?.pop() ?? createFish(speciesId, BUILD_LENGTH_CM)
+		actor.object.rotation.order = "YXZ"
+		actor.object.rotation.set(0, 0, 0)
 		actor.setMotion("swim")
 		actor.drive = { speed: 0, turnRate: 0 }
 		this.#scene.add(actor.object)
@@ -362,90 +399,239 @@ export class AquariumScene extends EventTarget {
 
 	#makeRoom(): void {
 		while (this.#swimmers.length >= this.#options.maxFish) {
-			const oldest =
-				this.#swimmers.find((s) => s.key === null) ??
-				this.#swimmers.find((s) => s.phase === "leaving") ??
-				this.#swimmers[0]
-			this.#remove(oldest)
+			// Recycle deepest/least-visible background fish first so foreground notes never pop away
+			let candidate: Swimmer | undefined
+			let bestScore = -Infinity
+			for (const s of this.#swimmers) {
+				let score = 0
+				if (s.phase === "background") {
+					score = 1000 - s.actor.object.position.z * 100 - s.actor.object.position.x * 10
+				} else if (s.phase === "gliding") {
+					score = 100 + s.actor.object.position.x * 100
+				} else {
+					score = -s.born
+				}
+				if (score > bestScore) {
+					bestScore = score
+					candidate = s
+				}
+			}
+			if (!candidate) {
+				break
+			}
+			this.#remove(candidate)
 		}
 	}
 
-	#spawn(placement: FishPlacement): void {
+	#triggerNote(placement: FishPlacement): void {
+		const noteY = (placement.height - 0.5) * TANK.height * 0.88
+		const frontZ = THREE.MathUtils.lerp(FRONT_Z_MIN, FRONT_Z_MAX, placement.depth)
+		const baseScale = placement.lengthCm / BUILD_LENGTH_CM
+
+		// 1. Re-excite an existing foreground fish for the same note (fast repeats / trills)
+		const existing = this.#swimmers.find(
+			(s) =>
+				s.lastKey === placement.key &&
+				s.phase !== "background" &&
+				s.actor.object.position.x < STAGE_MAX_X
+		)
+		if (existing) {
+			existing.key = placement.key
+			existing.lastKey = placement.key
+			existing.held = true
+			existing.phase = "singing"
+			existing.intensity = placement.intensity
+			existing.baseScale = baseScale
+			existing.noteY = noteY
+			existing.attack = 1
+			existing.minSingUntil = this.#time + MIN_SING_SECONDS
+			const surgeX = THREE.MathUtils.clamp(
+				existing.actor.object.position.x + 0.07 + 0.09 * placement.intensity,
+				STAGE_MIN_X,
+				STAGE_MAX_X
+			)
+			existing.target.set(
+				surgeX,
+				noteY,
+				Math.min(FRONT_Z_MAX + 0.04, frontZ + 0.03 * placement.intensity)
+			)
+			existing.actor.setMotion("power")
+			this.#emitAttackBubbles(existing)
+			return
+		}
+
+		// 2. Promote a returning background fish of the same species forward out of the fog
+		const returning = this.#pickBackgroundCandidate(placement.species.id)
+		if (returning) {
+			returning.key = placement.key
+			returning.lastKey = placement.key
+			returning.held = true
+			returning.phase = "singing"
+			returning.intensity = placement.intensity
+			returning.baseScale = baseScale
+			returning.noteY = noteY
+			returning.attack = 1
+			returning.minSingUntil = this.#time + MIN_SING_SECONDS
+			const targetX = THREE.MathUtils.clamp(
+				returning.actor.object.position.x + 0.16 + 0.12 * placement.intensity,
+				STAGE_MIN_X,
+				STAGE_MAX_X * 0.78
+			)
+			returning.target.set(targetX, noteY, frontZ)
+			returning.actor.setMotion("power")
+			this.#emitAttackBubbles(returning)
+			return
+		}
+
+		// 3. Emerge a fresh fish from the left-side fog straight into the visible foreground
 		this.#makeRoom()
 		const actor = this.#acquire(placement.species.id)
-		const y = (placement.height - 0.5) * TANK.height * 0.9
-		const side = Math.random() < 0.5 ? 1 : -1
-		const target = new THREE.Vector3(
-			random(-0.32, 0.32) * TANK.width,
-			y,
-			random(-0.3, 0.3) * TANK.depth
+		const startX = random(-0.46, -0.2) * TANK.width
+		const startZ = random(-0.46, -0.3)
+		const startY = noteY + random(-0.04, 0.04)
+		const targetX = THREE.MathUtils.clamp(
+			startX + 0.22 + 0.14 * placement.intensity,
+			STAGE_MIN_X,
+			STAGE_MAX_X * 0.72
 		)
-		actor.object.position.set(-side * this.#edgeX, y + random(-0.03, 0.03), target.z)
-		actor.object.scale.setScalar(placement.lengthCm / BUILD_LENGTH_CM)
+		const target = new THREE.Vector3(targetX, noteY, frontZ)
+		const yaw = Math.atan2(target.x - startX, target.z - startZ)
+
+		actor.object.position.set(startX, startY, startZ)
+		actor.object.scale.setScalar(baseScale)
+		actor.object.rotation.y = yaw
 		actor.setMotion("power")
-		this.#swimmers.push({
+
+		const swimmer: Swimmer = {
 			actor,
 			speciesId: placement.species.id,
 			key: placement.key,
-			phase: "arriving",
+			lastKey: placement.key,
+			held: true,
+			phase: "singing",
 			target,
-			yaw: (side * Math.PI) / 2,
-			side,
+			noteY,
+			baseScale,
+			yaw,
+			pitch: 0,
 			intensity: placement.intensity,
+			attack: 1,
+			minSingUntil: this.#time + MIN_SING_SECONDS,
 			mouth: 0,
 			bubbleDebt: 0,
 			born: this.#time
-		})
+		}
+		this.#swimmers.push(swimmer)
+		this.#emitAttackBubbles(swimmer)
 	}
 
-	#spawnAmbient(): void {
+	#pickBackgroundCandidate(speciesId: string): Swimmer | undefined {
+		const idealX = -0.18 * TANK.width
+		let best: Swimmer | undefined
+		let bestDist = Infinity
+		for (const s of this.#swimmers) {
+			if (s.phase !== "background" || s.speciesId !== speciesId) {
+				continue
+			}
+			const x = s.actor.object.position.x
+			if (x < -this.#edgeX * 0.92 || x > STAGE_MAX_X * 0.85) {
+				continue
+			}
+			const dist = Math.abs(x - idealX)
+			if (dist < bestDist) {
+				bestDist = dist
+				best = s
+			}
+		}
+		return best
+	}
+
+	#spawnAmbient(initialPhase: "gliding" | "background"): void {
 		const species = this.species[Math.floor(Math.random() * this.species.length)]
 		this.#makeRoom()
 		const actor = this.#acquire(species.id)
-		actor.object.position.set(
-			random(-0.4, 0.4) * TANK.width,
-			random(-0.4, 0.4) * TANK.height,
-			random(-0.4, 0.4) * TANK.depth
-		)
-		actor.object.scale.setScalar(random(0.7, 0.9))
-		const yaw = random(-Math.PI, Math.PI)
+		const y = random(-0.38, 0.38) * TANK.height
+		const baseScale = random(0.75, 0.95)
+		const isFront = initialPhase === "gliding"
+		const x = random(-0.42, 0.42) * TANK.width
+		const z = isFront
+			? random(AMBIENT_FRONT_Z_MIN, AMBIENT_FRONT_Z_MAX)
+			: random(BACK_Z_MIN, BACK_Z_MAX)
+		const yaw = isFront ? Math.PI / 2 : -Math.PI / 2
+
+		actor.object.position.set(x, y, z)
+		actor.object.scale.setScalar(baseScale)
+		actor.object.rotation.y = yaw
+
+		const target = isFront
+			? new THREE.Vector3(this.#frontEdgeX + 0.25, y, z)
+			: new THREE.Vector3(-this.#edgeX - 0.15, y, z)
+
 		this.#swimmers.push({
 			actor,
 			speciesId: species.id,
 			key: null,
-			phase: "wandering",
-			target: this.#wanderTarget(),
+			lastKey: null,
+			held: false,
+			phase: initialPhase,
+			target,
+			noteY: y,
+			baseScale,
 			yaw,
-			side: Math.sign(Math.sin(yaw)) || 1,
-			intensity: 0.2,
+			pitch: 0,
+			intensity: 0.22,
+			attack: 0,
+			minSingUntil: 0,
 			mouth: 0,
 			bubbleDebt: 0,
 			born: this.#time
 		})
 	}
 
-	#wanderTarget(): THREE.Vector3 {
-		return new THREE.Vector3(
-			random(-0.45, 0.45) * TANK.width,
-			random(-0.4, 0.4) * TANK.height,
-			random(-0.45, 0.35) * TANK.depth
+	#startGliding(swimmer: Swimmer): void {
+		swimmer.phase = "gliding"
+		const glideZ = THREE.MathUtils.clamp(
+			swimmer.actor.object.position.z - 0.03,
+			AMBIENT_FRONT_Z_MIN,
+			FRONT_Z_MAX
 		)
+		const glideY = THREE.MathUtils.clamp(
+			swimmer.noteY + random(-0.04, 0.04),
+			-0.44 * TANK.height,
+			0.44 * TANK.height
+		)
+		swimmer.target.set(this.#frontEdgeX + 0.25, glideY, glideZ)
+		swimmer.actor.setMotion("swim")
 	}
 
-	#release(key: string): void {
-		for (const swimmer of this.#swimmers) {
-			if (swimmer.key === key && swimmer.phase !== "leaving") {
-				this.#leave(swimmer)
-			}
-		}
+	#enterBackground(swimmer: Swimmer): void {
+		swimmer.phase = "background"
+		swimmer.key = null
+		swimmer.held = false
+		swimmer.attack = 0
+		const backZ = random(BACK_Z_MIN, BACK_Z_MAX)
+		const backY = THREE.MathUtils.clamp(
+			swimmer.actor.object.position.y + random(-0.08, 0.08),
+			-0.4 * TANK.height,
+			0.4 * TANK.height
+		)
+		swimmer.noteY = backY
+		swimmer.intensity = Math.min(swimmer.intensity, 0.45)
+		swimmer.target.set(-this.#edgeX - 0.15, backY, backZ)
+		swimmer.actor.setMotion("swim")
 	}
 
-	#leave(swimmer: Swimmer): void {
-		swimmer.phase = "leaving"
-		// Carry on the way it was heading, out of the far side
-		const heading = Math.sin(swimmer.yaw)
-		const direction = Math.abs(heading) > 0.2 ? Math.sign(heading) : swimmer.side
-		swimmer.target.set(direction * (this.#edgeX + 0.3), swimmer.target.y + random(-0.05, 0.08), swimmer.target.z)
+	#enterForegroundAmbient(swimmer: Swimmer): void {
+		swimmer.phase = "gliding"
+		swimmer.key = null
+		swimmer.lastKey = null
+		swimmer.held = false
+		swimmer.intensity = 0.22
+		const frontZ = random(AMBIENT_FRONT_Z_MIN, AMBIENT_FRONT_Z_MAX)
+		const frontY = random(-0.38, 0.38) * TANK.height
+		swimmer.noteY = frontY
+		swimmer.baseScale = random(0.75, 0.95)
+		swimmer.target.set(this.#frontEdgeX + 0.25, frontY, frontZ)
 		swimmer.actor.setMotion("swim")
 	}
 
@@ -465,74 +651,130 @@ export class AquariumScene extends EventTarget {
 	#steer(swimmer: Swimmer, dt: number): void {
 		const { actor, target } = swimmer
 		const position = actor.object.position
+		const prevY = position.y
+
+		swimmer.attack = Math.max(0, swimmer.attack - dt * 2.8)
+		const pulse = 1 + swimmer.attack * (0.06 + 0.1 * swimmer.intensity)
+		actor.object.scale.setScalar(swimmer.baseScale * pulse)
+
+		if (swimmer.phase === "singing" && !swimmer.held && this.#time >= swimmer.minSingUntil) {
+			this.#startGliding(swimmer)
+		}
+
 		const dx = target.x - position.x
 		const dz = target.z - position.z
 		const distance = Math.hypot(dx, dz)
 
 		let desiredYaw: number
 		let speed: number
+		let hovering = false
+
 		switch (swimmer.phase) {
-			case "arriving": {
-				desiredYaw = Math.atan2(dx, dz)
-				const burst = 0.35 + 0.85 * swimmer.intensity
-				speed = 0.04 + burst * THREE.MathUtils.smoothstep(distance, 0, 0.4)
-				if (distance < 0.04) {
-					swimmer.phase = "holding"
-					actor.setMotion("hover")
+			case "singing": {
+				const emergingFromFog = position.z < target.z - 0.06
+				if (emergingFromFog) {
+					// Arc frontward (+Z) and rightward (+X) out of the fog into the foreground
+					desiredYaw = Math.atan2(Math.max(0.06, dx), Math.max(0.05, dz))
+					const burst = 0.45 + 0.72 * swimmer.intensity
+					speed = 0.18 + burst * Math.max(swimmer.attack, THREE.MathUtils.smoothstep(distance, 0.02, 0.35))
+				} else if (swimmer.attack > 0.24) {
+					// Expressive forward (+X) surge on note attack while staying oriented left -> right
+					desiredYaw = Math.PI / 2 - HOLD_TURN_TO_VIEWER * (1 - swimmer.attack * 0.65)
+					const burst = 0.35 + 0.65 * swimmer.intensity
+					speed = 0.12 + burst * swimmer.attack
+				} else {
+					// Settled singing hold: drift gently left -> right, or brake/ease back slightly at stage edge
+					hovering = true
+					if (actor.motion === "power") {
+						actor.setMotion("hover")
+					}
+					if (swimmer.held) {
+						target.x = Math.min(STAGE_MAX_X, target.x + 0.04 * dt)
+					}
+					desiredYaw = Math.PI / 2 - HOLD_TURN_TO_VIEWER
+					speed = 0.04 + 0.06 * swimmer.intensity
+					const zSwell = Math.sin(this.#time * 2.4 + swimmer.born) * 0.016 * swimmer.intensity
+					position.x += (target.x - position.x) * Math.min(1, dt * 2.4)
+					position.z += (target.z + zSwell - position.z) * Math.min(1, dt * 3.5)
 				}
+				const lift = swimmer.attack * (0.018 + 0.026 * swimmer.intensity)
+				const bob = Math.sin(this.#time * 2.2 + swimmer.born) * (0.004 + 0.006 * swimmer.intensity)
+				position.y += (swimmer.noteY + lift + bob - position.y) * Math.min(1, dt * 6)
 				break
 			}
-			case "holding":
-				// Turn three-quarters towards the viewer and stay put
-				desiredYaw = swimmer.side * (Math.PI / 2 - HOLD_TURN_TO_VIEWER)
-				speed = 0
-				position.x += dx * Math.min(1, dt * 2)
-				position.z += dz * Math.min(1, dt * 2)
+			case "gliding": {
+				// Foreground cruise: strictly left -> right
+				target.x = this.#frontEdgeX + 0.25
+				desiredYaw = Math.atan2(target.x - position.x, target.z - position.z)
+				speed = 0.17 + 0.18 * swimmer.intensity + 0.18 * swimmer.attack
+				const bob = Math.sin(this.#time * 1.5 + swimmer.born) * 0.006
+				position.y += (target.y + bob - position.y) * Math.min(1, dt * 2.2)
 				break
-			case "leaving":
-				desiredYaw = Math.atan2(dx, dz)
-				speed = 0.3 + 0.2 * swimmer.intensity
+			}
+			case "background": {
+				// Fogged background return lane: strictly right -> left
+				target.x = -this.#edgeX - 0.15
+				desiredYaw = Math.atan2(target.x - position.x, target.z - position.z)
+				speed = 0.15 + 0.1 * swimmer.intensity
+				const bob = Math.sin(this.#time * 1.1 + swimmer.born) * 0.008
+				position.y += (target.y + bob - position.y) * Math.min(1, dt * 1.5)
 				break
-			case "wandering":
-				desiredYaw = Math.atan2(dx, dz)
-				speed = 0.1
-				if (distance < 0.08) {
-					swimmer.target = this.#wanderTarget()
-				}
-				break
+			}
 		}
 
-		const turnRate = THREE.MathUtils.clamp(wrapAngle(desiredYaw - swimmer.yaw) * 3.5, -3.5, 3.5)
+		const maxTurn = swimmer.phase === "singing" ? 5.5 : 4.2
+		const turnRate = THREE.MathUtils.clamp(wrapAngle(desiredYaw - swimmer.yaw) * 4.5, -maxTurn, maxTurn)
 		swimmer.yaw = wrapAngle(swimmer.yaw + turnRate * dt)
 		actor.drive = { speed, turnRate }
-		if (swimmer.phase !== "holding") {
+
+		if (!hovering) {
 			const travelled = actor.currentSpeed * dt
 			position.x += Math.sin(swimmer.yaw) * travelled
 			position.z += Math.cos(swimmer.yaw) * travelled
+			// Help newly promoted/emerged singing fish pop crisply out of the fog in Z
+			if (swimmer.phase === "singing") {
+				position.z += (target.z - position.z) * Math.min(1, dt * 3.2)
+				if (swimmer.held && position.x > STAGE_MAX_X) {
+					position.x += (STAGE_MAX_X - position.x) * Math.min(1, dt * 4)
+				}
+			}
 		}
-		const bob = swimmer.phase === "holding" ? Math.sin(this.#time * 1.7 + swimmer.born) * 0.004 : 0
-		position.y += (target.y + bob - position.y) * Math.min(1, dt * 2.5)
-		actor.object.rotation.y = swimmer.yaw
 
-		if (swimmer.phase === "leaving" && Math.abs(position.x) > this.#edgeX + 0.1) {
-			this.#remove(swimmer)
+		// Tilt nose up when climbing to higher notes, down when diving to lower notes
+		const vy = dt > 0 ? (position.y - prevY) / dt : 0
+		const desiredPitch = THREE.MathUtils.clamp(vy * 1.35 + swimmer.attack * 0.12, -0.42, 0.42)
+		swimmer.pitch += (desiredPitch - swimmer.pitch) * Math.min(1, dt * 7)
+		actor.object.rotation.y = swimmer.yaw
+		actor.object.rotation.x = -swimmer.pitch
+
+		// Loop transitions at the right and left edges
+		if (swimmer.phase === "gliding" && position.x > this.#frontEdgeX + 0.05) {
+			this.#enterBackground(swimmer)
+		} else if (swimmer.phase === "background" && position.x < -this.#edgeX) {
+			const idleCount = this.#swimmers.filter((s) => s.phase !== "singing").length
+			const loopShoalTarget = Math.max(this.#options.ambientFish, 8)
+			if (idleCount > loopShoalTarget) {
+				this.#remove(swimmer)
+			} else {
+				this.#enterForegroundAmbient(swimmer)
+			}
 		}
 	}
 
 	/** Open the mouth and gills with the note, after the kit has posed the fish for this frame */
 	#sing(swimmer: Swimmer, dt: number): void {
-		const singing = swimmer.phase === "holding"
-		const open = singing ? 0.35 + 0.65 * swimmer.intensity : 0
-		swimmer.mouth += (open - swimmer.mouth) * Math.min(1, dt * (singing ? 10 : 5))
+		const singing = swimmer.phase === "singing"
+		const open = singing ? Math.min(1, 0.35 + 0.65 * swimmer.intensity + 0.2 * swimmer.attack) : 0
+		swimmer.mouth += (open - swimmer.mouth) * Math.min(1, dt * (singing ? 18 : 6))
 		if (swimmer.mouth < 0.01) {
 			return
 		}
 		const mesh = swimmer.actor.mesh
 		const mouthMax = mesh.mouthMax || 0.35
 		mesh.mouth(mouthMax * swimmer.mouth)
-		mesh.gill(0.35 * swimmer.mouth)
+		mesh.gill(0.38 * swimmer.mouth)
 		if (singing) {
-			swimmer.bubbleDebt += dt * (2 + 10 * swimmer.intensity)
+			swimmer.bubbleDebt += dt * (2.5 + 11 * swimmer.intensity)
 			while (swimmer.bubbleDebt >= 1) {
 				swimmer.bubbleDebt -= 1
 				this.#emitBubble(swimmer)
@@ -543,16 +785,24 @@ export class AquariumScene extends EventTarget {
 	// ---------------------------------------------------------------- bubbles
 
 	#mouthWorld = new THREE.Vector3()
+	#emitAttackBubbles(swimmer: Swimmer): void {
+		const count = 1 + Math.floor(swimmer.intensity * 2)
+		for (let i = 0; i < count; i++) {
+			this.#emitBubble(swimmer)
+		}
+	}
+
 	#emitBubble(swimmer: Swimmer): void {
 		const bubbles = this.#bubbles
 		if (!bubbles) {
 			return
 		}
+		swimmer.actor.object.updateMatrixWorld()
 		const at = swimmer.actor.object.localToWorld(swimmer.actor.getMouth(this.#mouthWorld))
 		const i = bubbles.next
 		bubbles.next = (bubbles.next + 1) % MAX_BUBBLES
 		bubbles.position.set([at.x, at.y, at.z], i * 3)
-		bubbles.velocity.set([random(-0.02, 0.02), random(0.1, 0.18), random(-0.02, 0.02)], i * 3)
+		bubbles.velocity.set([random(-0.02, 0.03), random(0.11, 0.2), random(-0.02, 0.02)], i * 3)
 		bubbles.life[i] = 1
 	}
 

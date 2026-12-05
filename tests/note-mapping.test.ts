@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
 	DEFAULT_MAPPING,
 	SPECIES,
+	depthForVelocity,
 	heightForNote,
 	intensityForVelocity,
 	noteKey,
@@ -55,11 +56,14 @@ describe("velocity", () => {
 		expect(intensityForVelocity(Number.NaN)).toBe(1)
 	})
 
-	it("grows the fish with velocity", () => {
+	it("grows the fish and brings it closer to the glass with velocity", () => {
 		const soft = placeNote(60, 1)
 		const loud = placeNote(60, 127)
 		expect(loud.lengthCm).toBe(DEFAULT_MAPPING.maxLengthCm)
 		expect(soft.lengthCm).toBeLessThan(loud.lengthCm)
+		expect(depthForVelocity(127)).toBe(1)
+		expect(depthForVelocity(0)).toBe(0)
+		expect(soft.depth).toBeLessThan(loud.depth)
 	})
 })
 

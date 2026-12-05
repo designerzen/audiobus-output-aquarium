@@ -23,6 +23,7 @@ export {
 	placeNote,
 	speciesForNote,
 	heightForNote,
+	depthForVelocity,
 	type Species,
 	type FishPlacement,
 	type MappingOptions

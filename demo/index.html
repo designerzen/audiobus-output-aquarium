@@ -76,14 +76,15 @@
 		<main>
 			<h1>Aquarium</h1>
 			<p class="lede">
-				Each note is a fish. Pitch class picks the species, pitch the depth, velocity the size and how
-				loudly it sings.
+				Each note is a fish. Pitch class picks the species, pitch the height, and velocity the size,
+				proximity, surge, and song. Foreground fish glide left to right and loop back through the fog.
 			</p>
 
-			<audiobus-aquarium id="aquarium" ambient-fish="3"></audiobus-aquarium>
+			<audiobus-aquarium id="aquarium" ambient-fish="4"></audiobus-aquarium>
 
 			<div class="controls">
 				<button type="button" id="play" aria-pressed="false">Play a tune</button>
+				<button type="button" id="play-fast" aria-pressed="false">Play fast</button>
 				<button type="button" id="stop">All notes off</button>
 				<label>MIDI input <select id="midi"><option value="">None</option></select></label>
 				<label>Octave <button type="button" id="octave-down" aria-label="Octave down">−</button>
