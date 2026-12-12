@@ -24,6 +24,8 @@
 			main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 40px; }
 			h1 { font-size: 22px; margin: 0 0 4px; }
 			p.lede { margin: 0 0 16px; color: var(--muted); }
+			p.hint { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+			input[type="range"] { vertical-align: middle; accent-color: var(--accent); }
 			audiobus-aquarium { width: 100%; }
 			.controls { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 14px 0; }
 			button, select {
@@ -90,7 +92,12 @@
 				<label>Octave <button type="button" id="octave-down" aria-label="Octave down">−</button>
 					<output id="octave">4</output>
 					<button type="button" id="octave-up" aria-label="Octave up">+</button></label>
+				<label>View <input type="range" id="view-angle" min="0" max="90" step="1" value="0" aria-describedby="view-help">
+					<output id="view-angle-value">0°</output></label>
+				<button type="button" id="view-front">Front</button>
+				<button type="button" id="view-top">Top</button>
 			</div>
+			<p class="hint" id="view-help">Drag up or down on the tank to tilt the view.</p>
 
 			<p class="visually-hidden" id="keys-help">Play with the keys A to K on your keyboard, W E T Y U for sharps.</p>
 			<div class="keys" id="keys" role="group" aria-label="Piano keyboard" aria-describedby="keys-help"></div>

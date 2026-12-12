@@ -38,9 +38,9 @@ const STYLE = `
 `
 
 /** Attributes that only take effect when the tank is built */
-const BUILD_ATTRIBUTES = ["max-fish", "ambient-fish", "fish-url"]
+const BUILD_ATTRIBUTES = ["max-fish", "ambient-fish", "fish-url", "no-drag"]
 /** Attributes that apply straight away */
-const LIVE_ATTRIBUTES = ["lowest-note", "highest-note", "min-length", "max-length"]
+const LIVE_ATTRIBUTES = ["lowest-note", "highest-note", "min-length", "max-length", "view-angle"]
 
 const numberOr = (value: string | null, fallback: number | undefined) => {
 	const number = value === null ? NaN : Number(value)
@@ -94,6 +94,15 @@ export class AudioBusAquarium extends HTMLElement {
 		return this.#scene?.ready ?? false
 	}
 
+	/** Camera angle in degrees: 0 through the front glass, 90 from above. Eases to the new angle. */
+	get viewAngle(): number {
+		return this.scene.viewAngle
+	}
+
+	set viewAngle(degrees: number) {
+		this.scene.viewAngle = degrees
+	}
+
 	connectedCallback(): void {
 		if (!this.hasAttribute("role")) {
 			this.setAttribute("role", "img")
@@ -114,6 +123,8 @@ export class AudioBusAquarium extends HTMLElement {
 		}
 		if (BUILD_ATTRIBUTES.includes(name)) {
 			this.#rebuild()
+		} else if (name === "view-angle") {
+			this.#scene.viewAngle = numberOr(value, this.#options.viewAngle) ?? 0
 		} else {
 			Object.assign(this.#scene.mapping, this.#mappingFromAttributes())
 		}
@@ -165,7 +176,9 @@ export class AudioBusAquarium extends HTMLElement {
 			return
 		}
 		const held = this.#scene.heldNotes
+		const viewAngle = this.#scene.viewAngle
 		this.dispose()
+		this.scene.setViewAngle(viewAngle, true)
 		const scene = this.scene
 		for (const key of held) {
 			const [channel, note] = key.split(":").map(Number)
@@ -195,7 +208,9 @@ export class AudioBusAquarium extends HTMLElement {
 			mapping,
 			maxFish: numberOr(this.getAttribute("max-fish"), this.#options.maxFish),
 			ambientFish: numberOr(this.getAttribute("ambient-fish"), this.#options.ambientFish),
-			fishUrl: this.getAttribute("fish-url") ?? this.#options.fishUrl
+			fishUrl: this.getAttribute("fish-url") ?? this.#options.fishUrl,
+			viewAngle: numberOr(this.getAttribute("view-angle"), this.#options.viewAngle),
+			dragToTilt: this.hasAttribute("no-drag") ? false : this.#options.dragToTilt
 		}
 	}
 

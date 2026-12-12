@@ -43,8 +43,10 @@ Play with the on-screen keys, your computer keyboard (A–K, with W E T Y U for 
 | `ambient-fish` | `3` | Fish that wander about when nothing is playing |
 | `max-fish` | `48` | Most fish at once; the oldest leave first |
 | `fish-url` | bundled | Folder the fish files are served from, ending in `/` |
+| `view-angle` | `0` | Camera angle in degrees: `0` looks through the front glass, `90` looks down from above. The camera eases to a new angle |
+| `no-drag` | absent | Stop a vertical drag on the tank from tilting the view |
 
-Methods: `noteOn(note, velocity?, channel?)`, `noteOff(note, channel?)`, `allNotesOff()`, `midi(bytes)`, `dispose()`. Events: `ready` once the fish are loaded, `loaderror`. The `options` property takes what attributes cannot, such as a `fishUrl` function or your own `species` list. Notes sent before the element is in the page appear once it is.
+Methods: `noteOn(note, velocity?, channel?)`, `noteOff(note, channel?)`, `allNotesOff()`, `midi(bytes)`, `dispose()`. The `viewAngle` property sets the camera angle like the attribute; `scene.setViewAngle(degrees, true)` jumps there without easing. Events: `ready` once the fish are loaded, `loaderror`. The `options` property takes what attributes cannot, such as a `fishUrl` function or your own `species` list. Notes sent before the element is in the page appear once it is.
 
 ## With Harmoneasy / audiobus
 

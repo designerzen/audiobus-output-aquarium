@@ -102,6 +102,23 @@ document.addEventListener("keyup", (event) => {
 	}
 })
 
+const viewSlider = document.querySelector<HTMLInputElement>("#view-angle")!
+const viewOutput = document.querySelector<HTMLOutputElement>("#view-angle-value")!
+const showViewAngle = () => {
+	const degrees = Math.round(aquarium.viewAngle)
+	viewSlider.value = String(degrees)
+	viewOutput.value = `${degrees}°`
+}
+const setViewAngle = (degrees: number) => {
+	aquarium.viewAngle = degrees
+	showViewAngle()
+}
+viewSlider.addEventListener("input", () => setViewAngle(Number(viewSlider.value)))
+document.querySelector("#view-front")!.addEventListener("click", () => setViewAngle(0))
+document.querySelector("#view-top")!.addEventListener("click", () => setViewAngle(90))
+// Dragging on the tank tilts it too; keep the slider in step
+aquarium.addEventListener("pointermove", showViewAngle)
+
 document.querySelector("#stop")!.addEventListener("click", () => {
 	stopTune()
 	aquarium.allNotesOff()

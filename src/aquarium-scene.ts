@@ -36,6 +36,10 @@ export interface AquariumOptions {
 	ambientFish?: number
 	/** Upper limit for the device pixel ratio */
 	maxPixelRatio?: number
+	/** Camera angle in degrees: 0 looks through the front glass, 90 looks down from above */
+	viewAngle?: number
+	/** Let a vertical drag on the tank change the view angle (default true) */
+	dragToTilt?: boolean
 }
 
 /** Tank size in metres: fish models are real-world size */
@@ -109,12 +113,15 @@ function ensureLoaded(fishUrl: FishUrl, ids: readonly string[]): Promise<void> {
 }
 
 const wrapAngle = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle))
+const clampViewAngle = (degrees: number) => (Number.isFinite(degrees) ? Math.min(90, Math.max(0, degrees)) : 0)
+/** Degrees of tilt per pixel dragged */
+const DRAG_TILT = 0.35
 const random = (min: number, max: number) => min + (max - min) * Math.random()
 
 export class AquariumScene extends EventTarget {
 	readonly species: readonly Species[]
 	readonly mapping: MappingOptions
-	#options: Required<Pick<AquariumOptions, "maxFish" | "ambientFish" | "maxPixelRatio">> & {
+	#options: Required<Pick<AquariumOptions, "maxFish" | "ambientFish" | "maxPixelRatio" | "dragToTilt">> & {
 		fishUrl: FishUrl
 	}
 
@@ -134,6 +141,12 @@ export class AquariumScene extends EventTarget {
 	#frontEdgeX = TANK.width / 2 + 0.2
 	/** Distance from the centre to just past the visible side of the background fog plane */
 	#edgeX = TANK.width / 2 + 0.45
+	/** Camera angle drawn now, and the angle it is easing towards, in degrees */
+	#viewAngle = 0
+	#viewTarget = 0
+	#drag: { pointerId: number; y: number } | null = null
+	/** Fades the far sand into the water; slid back as the camera rises so the floor shows from above */
+	#sandFade = gradientTexture(["#000", "#fff", "#fff"])
 
 	/** Notes currently held, whether or not their fish has been drawn yet */
 	#held = new Map<string, FishPlacement>()
@@ -155,9 +168,31 @@ export class AquariumScene extends EventTarget {
 			fishUrl: options.fishUrl ?? defaultFishUrl,
 			maxFish: options.maxFish ?? 64,
 			ambientFish: options.ambientFish ?? 3,
-			maxPixelRatio: options.maxPixelRatio ?? 2
+			maxPixelRatio: options.maxPixelRatio ?? 2,
+			dragToTilt: options.dragToTilt ?? true
 		}
+		this.#viewAngle = this.#viewTarget = clampViewAngle(options.viewAngle ?? 0)
 		this.#buildTank()
+	}
+
+	/**
+	 * Camera angle in degrees, 0 (through the front glass) to 90 (top view).
+	 * The camera eases to a new angle; pass `immediate` to jump.
+	 */
+	get viewAngle(): number {
+		return this.#viewTarget
+	}
+
+	set viewAngle(degrees: number) {
+		this.setViewAngle(degrees)
+	}
+
+	setViewAngle(degrees: number, immediate = false): void {
+		this.#viewTarget = clampViewAngle(degrees)
+		if (immediate) {
+			this.#viewAngle = this.#viewTarget
+			this.#placeCamera()
+		}
 	}
 
 	get ready(): boolean {
@@ -223,6 +258,14 @@ export class AquariumScene extends EventTarget {
 			this.#visible = entries.some((entry) => entry.isIntersecting)
 		})
 		this.#visibilityObserver.observe(container)
+		if (this.#options.dragToTilt) {
+			const canvas = renderer.domElement
+			canvas.style.cursor = "ns-resize"
+			canvas.addEventListener("pointerdown", this.#onPointerDown)
+			canvas.addEventListener("pointermove", this.#onPointerMove)
+			canvas.addEventListener("pointerup", this.#onPointerUp)
+			canvas.addEventListener("pointercancel", this.#onPointerUp)
+		}
 		this.#timer.reset()
 		renderer.setAnimationLoop(this.#frame)
 
@@ -264,6 +307,12 @@ export class AquariumScene extends EventTarget {
 		this.#environment?.dispose()
 		this.#environment = null
 		if (this.#renderer) {
+			const canvas = this.#renderer.domElement
+			canvas.removeEventListener("pointerdown", this.#onPointerDown)
+			canvas.removeEventListener("pointermove", this.#onPointerMove)
+			canvas.removeEventListener("pointerup", this.#onPointerUp)
+			canvas.removeEventListener("pointercancel", this.#onPointerUp)
+			this.#drag = null
 			this.#renderer.setAnimationLoop(null)
 			this.#renderer.domElement.remove()
 			this.#renderer.dispose()
@@ -339,7 +388,7 @@ export class AquariumScene extends EventTarget {
 			new THREE.PlaneGeometry(8, 2.4, 1, 1),
 			new THREE.MeshStandardMaterial({
 				map: sandTexture(),
-				alphaMap: gradientTexture(["#000", "#fff", "#fff"]),
+				alphaMap: this.#sandFade,
 				transparent: true,
 				depthWrite: false,
 				color: 0xd9c49a,
@@ -364,24 +413,70 @@ export class AquariumScene extends EventTarget {
 		const width = Math.max(1, container.clientWidth)
 		const height = Math.max(1, container.clientHeight)
 		renderer.setSize(width, height, false)
+		this.#camera.aspect = width / height
+		this.#placeCamera()
+	}
+
+	/**
+	 * Swing the camera on an arc over the tank: 0° looks through the front glass, 90° looks
+	 * straight down, with the back of the tank at the top of the picture.
+	 */
+	#placeCamera(): void {
 		const camera = this.#camera
-		camera.aspect = width / height
+		const angle = THREE.MathUtils.degToRad(this.#viewAngle)
+		const up = Math.sin(angle)
+		const across = Math.cos(angle)
 		const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
-		// Fit the whole tank, then place the loop turns just outside the visible sides
-		const fitHeight = ((TANK.height / 2) * 1.12) / tan
+		// From the front, fit the water's height; from above, fit both swimming lanes
+		const lanesSpan = FRONT_Z_MAX - BACK_Z_MIN + 0.1
+		const lanesMiddle = (FRONT_Z_MAX + BACK_Z_MIN) / 2
+		const fitHeight = THREE.MathUtils.lerp((TANK.height / 2) * 1.12, lanesSpan / 2, up) / tan
 		const fitWidth = ((TANK.width / 2) * 1.04) / (tan * camera.aspect)
-		const distance = Math.max(fitHeight, fitWidth) + TANK.depth / 2
-		camera.position.set(0, 0.02, distance)
-		camera.lookAt(0, 0, 0)
+		const distance =
+			Math.max(fitHeight, fitWidth) + THREE.MathUtils.lerp(TANK.depth / 2, TANK.height / 2, up)
+		const lookZ = lanesMiddle * up
+		camera.position.set(0, 0.02 * across + distance * up, lookZ + distance * across)
+		camera.up.set(0, across, -up)
+		camera.lookAt(0, 0, lookZ)
 		camera.updateProjectionMatrix()
+		// Squeeze the fade towards the far edge as the camera rises (v = 1 stays transparent)
+		this.#sandFade.repeat.y = 1 + 1.5 * up
+		this.#sandFade.offset.y = -1.5 * up
 
-		this.#frontEdgeX = (distance - FRONT_Z_MIN) * tan * camera.aspect + 0.1
-		this.#edgeX = (distance + Math.abs(BACK_Z_MIN)) * tan * camera.aspect + 0.14
+		// Distance along the view to the deepest point of a lane at depth z, so the loop turns
+		// stay just outside the visible sides at every angle
+		const viewDepth = (z: number) => distance - (z - lookZ) * across + (TANK.height / 2) * up
+		this.#frontEdgeX = viewDepth(FRONT_Z_MIN) * tan * camera.aspect + 0.1
+		this.#edgeX = viewDepth(BACK_Z_MIN) * tan * camera.aspect + 0.14
 
-		// Keep foreground fish crystal clear (0% fog) while background return fish glide through mist
+		// From the front: foreground fish stay crystal clear while the background lane glides through
+		// mist. From above: the water deepens towards the sand, so low notes sit deeper in the blue.
 		if (this.#scene.fog instanceof THREE.Fog) {
-			this.#scene.fog.near = distance + 0.06
-			this.#scene.fog.far = distance + 1.15
+			this.#scene.fog.near = distance + THREE.MathUtils.lerp(0.06, 0, up)
+			this.#scene.fog.far = distance + THREE.MathUtils.lerp(1.15, 1, up)
+		}
+	}
+
+	#onPointerDown = (event: PointerEvent): void => {
+		if (event.button !== 0 || !this.#renderer) {
+			return
+		}
+		this.#drag = { pointerId: event.pointerId, y: event.clientY }
+		this.#renderer.domElement.setPointerCapture(event.pointerId)
+	}
+
+	#onPointerMove = (event: PointerEvent): void => {
+		if (this.#drag?.pointerId !== event.pointerId) {
+			return
+		}
+		// Dragging down lifts the camera over the tank, like tilting the tank towards you
+		this.setViewAngle(this.#viewTarget + (event.clientY - this.#drag.y) * DRAG_TILT, true)
+		this.#drag.y = event.clientY
+	}
+
+	#onPointerUp = (event: PointerEvent): void => {
+		if (this.#drag?.pointerId === event.pointerId) {
+			this.#drag = null
 		}
 	}
 
@@ -844,6 +939,12 @@ export class AquariumScene extends EventTarget {
 		const steps = Math.max(1, Math.ceil(elapsed / MAX_STEP))
 		for (let step = 0; step < steps; step++) {
 			this.#simulate(elapsed / steps)
+		}
+		if (this.#viewAngle !== this.#viewTarget) {
+			const gap = this.#viewTarget - this.#viewAngle
+			this.#viewAngle =
+				Math.abs(gap) < 0.05 ? this.#viewTarget : this.#viewAngle + gap * Math.min(1, elapsed * 6)
+			this.#placeCamera()
 		}
 		this.#renderer.render(this.#scene, this.#camera)
 		this.#frames++
