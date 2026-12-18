@@ -36,6 +36,8 @@ export const aquariumDefinition = {
 	id: AQUARIUM_OUTPUT_ID,
 	type: "visual",
 	subtype: "visualiser",
+	/** Continuous three.js rendering is too heavy for a graph node, so it opens in a tab. */
+	defaultDisplay: "tab",
 	name: "Aquarium",
 	description: "Notes become fish: pitch picks the species and depth, velocity the size and song",
 	icon: new URL("./assets/output-aquarium.svg", import.meta.url).href,
